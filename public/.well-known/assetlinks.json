@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.xlnc.numora",
+    "sha256_cert_fingerprints": ["34:DC:72:12:24:17:8B:2D:06:06:B8:AB:D0:62:B3:B5:D7:9C:20:EB:60:B0:16:57:2A:D5:FE:8D:E5:78:CA:61"]
+  }
+}]
