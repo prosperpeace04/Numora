@@ -51,11 +51,13 @@ export default async function handler(req, res) {
         LIMIT 200
       `;
     } else if (filter === 'incomplete') {
+      // no profile at all, or a profile that is missing the full name
       rows = await sql`
         SELECT a.id, a.email, a."emailVerified" AS email_verified, a."createdAt" AS joined,
-               NULL AS username, NULL AS full_name, NULL AS last_active_at, false AS has_profile
+               p.username, p.full_name, p.last_active_at, (p.id IS NOT NULL) AS has_profile
         FROM neon_auth."user" a
-        WHERE NOT EXISTS (SELECT 1 FROM users p WHERE p.id = a.id)
+        LEFT JOIN users p ON p.id = a.id
+        WHERE p.id IS NULL OR COALESCE(btrim(p.full_name), '') = ''
         ORDER BY a."createdAt" DESC
         LIMIT 200
       `;

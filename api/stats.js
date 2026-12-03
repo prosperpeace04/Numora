@@ -45,14 +45,24 @@ export default async function handler(req, res) {
     // rest of the stats still load even if this table cannot be read.
     let totalAccounts = null;
     let incompleteSignups = null;
+    let pushRecipients = null;
     try {
       const [accounts] = await sql`SELECT COUNT(*)::int AS count FROM neon_auth."user"`;
+      // incomplete = no profile at all, or a profile that has no full name
       const [incomplete] = await sql`
         SELECT COUNT(*)::int AS count FROM neon_auth."user" a
-        WHERE NOT EXISTS (SELECT 1 FROM users p WHERE p.id = a.id)
+        LEFT JOIN users p ON p.id = a.id
+        WHERE p.id IS NULL OR COALESCE(btrim(p.full_name), '') = ''
+      `;
+      // people a notification would reach: everyone except those who switched it off
+      const [reach] = await sql`
+        SELECT COUNT(*)::int AS count FROM neon_auth."user" a
+        LEFT JOIN users p ON p.id = a.id
+        WHERE COALESCE(p.push_opt_in, true) = true
       `;
       totalAccounts = accounts.count;
       incompleteSignups = incomplete.count;
+      pushRecipients = reach.count;
     } catch (error) {
       console.error('stats: could not read neon_auth.user:', error);
     }
@@ -60,6 +70,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       totalAccounts,
       incompleteSignups,
+      pushRecipients,
       totalUsers: totalUsersRow.count,
       activeUsers: activeUsersRow.count,
       totalLookups: totalLookupsRow.count,

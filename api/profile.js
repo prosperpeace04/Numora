@@ -1,6 +1,7 @@
 import { verifyAuth } from './_lib/verify-auth.js';
 import { sql } from './_lib/db.js';
 import { getFullProfile } from './_lib/calculations.js';
+import { checkFullName } from './_lib/validate.js';
 
 // GET /api/profile
 // Returns the signed-in user's saved record (username, birthdate, etc.)
@@ -13,16 +14,47 @@ export default async function handler(req, res) {
   }
 
   if (req.method === 'PATCH') {
-    const { numerologySystem } = req.body || {};
-    if (!['pythagorean', 'chaldean'].includes(numerologySystem)) {
+    const { numerologySystem, pushOptIn, fullName } = req.body || {};
+
+    if (numerologySystem === undefined && pushOptIn === undefined && fullName === undefined) {
+      return res.status(400).json({ error: 'Provide numerologySystem, pushOptIn and/or fullName' });
+    }
+    if (numerologySystem !== undefined && !['pythagorean', 'chaldean'].includes(numerologySystem)) {
       return res.status(400).json({ error: 'numerologySystem must be "pythagorean" or "chaldean"' });
     }
+    if (pushOptIn !== undefined && typeof pushOptIn !== 'boolean') {
+      return res.status(400).json({ error: 'pushOptIn must be a boolean' });
+    }
+    let cleanName;
+    if (fullName !== undefined) {
+      const checked = checkFullName(fullName);
+      if (checked.error) return res.status(400).json({ error: checked.error });
+      cleanName = checked.value;
+    }
+
     try {
-      await sql`UPDATE users SET numerology_system = ${numerologySystem} WHERE id = ${authUser.userId}`;
+      // RETURNING tells us whether a profile row really exists. Before, an
+      // account with no profile got "success" while nothing was saved.
+      let found = true;
+      if (numerologySystem !== undefined) {
+        const r = await sql`UPDATE users SET numerology_system = ${numerologySystem} WHERE id = ${authUser.userId} RETURNING id`;
+        if (r.length === 0) found = false;
+      }
+      if (pushOptIn !== undefined) {
+        const r = await sql`UPDATE users SET push_opt_in = ${pushOptIn} WHERE id = ${authUser.userId} RETURNING id`;
+        if (r.length === 0) found = false;
+      }
+      if (cleanName !== undefined) {
+        const r = await sql`UPDATE users SET full_name = ${cleanName} WHERE id = ${authUser.userId} RETURNING id`;
+        if (r.length === 0) found = false;
+      }
+      if (!found) {
+        return res.status(404).json({ error: 'Profile not found. Finish setting up first.' });
+      }
       return res.status(200).json({ success: true });
     } catch (error) {
       console.error('profile PATCH error:', error);
-      return res.status(500).json({ error: 'Failed to update system preference' });
+      return res.status(500).json({ error: 'Failed to update your details' });
     }
   }
 
@@ -32,7 +64,7 @@ export default async function handler(req, res) {
 
   try {
     const rows = await sql`
-      SELECT username, full_name, birthdate, profile_picture_url, numerology_system
+      SELECT username, full_name, birthdate, profile_picture_url, numerology_system, push_opt_in
       FROM users
       WHERE id = ${authUser.userId}
     `;
@@ -56,6 +88,8 @@ export default async function handler(req, res) {
       birthdate: user.birthdate,
       profilePictureUrl: user.profile_picture_url,
       numerologySystem: system,
+      // notifications are ON unless the person turned them off
+      pushOptIn: user.push_opt_in !== false,
       numbers,
     });
   } catch (error) {
