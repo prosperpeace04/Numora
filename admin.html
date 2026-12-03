@@ -32,6 +32,7 @@
   .color-row label { flex:1; font-size:13px; }
   .color-row input[type=color] { width:44px; height:36px; padding:2px; margin:0; }
   .hidden { display:none !important; }
+  #broadcast-msg { width:100%; box-sizing:border-box; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-family:inherit; font-size:15px; resize:vertical; }
   .head-row { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
   .head-row > div { flex:1; min-width:0; }
   button.action.refresh-btn { width:auto; padding:9px 16px; font-size:13px; flex-shrink:0; margin-bottom:0; }
@@ -92,10 +93,20 @@
     <div class="stat-grid">
       <button class="card stat-card" onclick="openList('all')"><div class="stat-num" id="stat-total">-</div><div class="stat-label">Total Users</div><div class="stat-hint">Tap to see everyone</div></button>
       <button class="card stat-card" onclick="openList('active')"><div class="stat-num" id="stat-active">-</div><div class="stat-label">Active (7d)</div><div class="stat-hint">Tap to see who</div></button>
-      <button class="card stat-card" id="card-incomplete" onclick="openList('incomplete')"><div class="stat-num" id="stat-incomplete">-</div><div class="stat-label">Incomplete sign-ups</div><div class="stat-hint">Account, but no profile</div></button>
+      <button class="card stat-card" id="card-incomplete" onclick="openList('incomplete')"><div class="stat-num" id="stat-incomplete">-</div><div class="stat-label">Incomplete profiles</div><div class="stat-hint">No profile, or no real name</div></button>
       <div class="card stat-card static"><div class="stat-num" id="stat-lookups">-</div><div class="stat-label">Total Lookups</div></div>
     </div>
     <div class="note" id="accounts-note"></div>
+
+    <div class="card" id="broadcast-card">
+      <div style="font-weight:700; margin-bottom:4px;">Send an update to everyone</div>
+      <div class="subtext" id="broadcast-reach" style="margin-bottom:10px;"></div>
+      <textarea id="broadcast-msg" maxlength="140" rows="3" oninput="document.getElementById('broadcast-count').textContent = this.value.length + ' / 140'">There is a new update on Numora. Come and check your numbers.</textarea>
+      <div class="note" id="broadcast-count" style="margin:4px 0 10px;">61 / 140</div>
+      <button class="action" id="broadcast-btn" onclick="sendBroadcast()">Send notification</button>
+      <div class="note" id="broadcast-result" style="margin:10px 0 0;"></div>
+      <div class="note" style="margin:6px 0 0;">Tapping it opens Numora. Only phones that have allowed notifications will receive it.</div>
+    </div>
 
     <div class="card">
       <div style="font-weight:700; margin-bottom:10px;">Signups, last 14 days</div>
@@ -230,6 +241,10 @@
     document.getElementById('accounts-note').textContent = accountsKnown
       ? 'Total Users counts every account, including people who never finished setting up.'
       : 'Could not read the sign-up accounts table, so these counts only include people who finished setup.';
+    document.getElementById('broadcast-reach').textContent = data.pushRecipients != null
+      ? 'Reaches up to ' + data.pushRecipients + ' people: everyone who has not switched notifications off.'
+      : 'Sends to everyone who has not switched notifications off.';
+    pushRecipients = data.pushRecipients;
     document.getElementById('updated').textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.';
     renderBars('chart-signups', data.signupsByDay);
     renderBars('chart-lookups', data.lookupsByDay);
@@ -237,7 +252,8 @@
 
   // ---- people lists ----
   let currentFilter = null;
-  const FILTER_TITLES = { all: 'Everyone', active: 'Active in the last 7 days', incomplete: 'Incomplete sign-ups' };
+  let listedUsers = [];
+  const FILTER_TITLES = { all: 'Everyone', active: 'Active in the last 7 days', incomplete: 'Incomplete profiles' };
 
   async function openList(filter) {
     currentFilter = filter;
@@ -261,17 +277,21 @@
       return;
     }
     const { users } = await res.json();
+    listedUsers = users;
     if (!users.length) {
       body.innerHTML = '<div class="subtext">' + (filter === 'incomplete' ? 'Nobody is stuck right now.' : 'Nobody here yet.') + '</div>';
       return;
     }
-    body.innerHTML = users.map(u => {
+    const header = filter === 'incomplete' ? bulkButtons(users) : '';
+    body.innerHTML = header + users.map(u => {
+      const noName = u.has_profile && !hasName(u);
       const badges = [];
       if (u.email_verified === false) badges.push('<div class="badge">Not verified</div>');
       if (!u.has_profile) badges.push('<div class="badge warn">No profile</div>');
-      if (u.has_profile && u.email_verified !== false) badges.push('<div class="badge">Complete</div>');
+      else if (noName) badges.push('<div class="badge warn">No name</div>');
+      else if (u.email_verified !== false) badges.push('<div class="badge">Complete</div>');
       const main = u.username || u.email || 'Unknown';
-      const sub = u.username ? u.email : 'Account only, never finished setup';
+      const sub = !u.has_profile ? 'Account only, never finished setup' : (noName ? 'Profile saved, but no real name' : u.email);
       const when = filter === 'active' ? 'Active ' + timeAgo(u.last_active_at) : 'Joined ' + fmtDate(u.joined);
       return '<button class="user-row" data-id="' + escapeHtml(u.id) + '"><div class="user-main"><div class="user-name">' + escapeHtml(main) +
         '</div><div class="user-sub">' + escapeHtml(sub) + '</div></div><div class="user-meta">' + badges.join('') +
@@ -279,9 +299,69 @@
     }).join('');
   }
   document.getElementById('list-body').addEventListener('click', (e) => {
+    if (e.target.id === 'copy-all-emails') { copyText(listedUsers.map(u => u.email).join(', '), e.target, 'Copied'); return; }
+    if (e.target.id === 'copy-bulk-message') { copyText(bulkMessage().body, e.target, 'Copied'); return; }
     const row = e.target.closest('.user-row');
     if (row) openUser(row.dataset.id);
   });
+  // ---- messages to people who need to finish their profile ----
+  const APP_LINK = location.origin + '/';
+  const hasName = (u) => !!(u.full_name && String(u.full_name).trim());
+
+  function messageFor(u) {
+    const noProfile = !u.has_profile;
+    const lines = [u.username ? 'Hello ' + u.username + ',' : 'Hello,', ''];
+    if (noProfile) {
+      lines.push('Thank you for joining Numora. Your account is ready, but we cannot show your numbers yet because we are missing your birthdate and your real full name.');
+      lines.push('', 'To finish, open this link and sign in:', APP_LINK, '');
+      lines.push('You will see a short form asking for your username, your real full name (as on your birth certificate) and your birthdate. Fill it in, tap Save and continue, and your numbers will appear.');
+    } else {
+      lines.push('Thank you for using Numora. We are missing your real full name, so your Expression, Soul Urge and Personality numbers cannot be shown yet.');
+      lines.push('', 'To add it, open this link and sign in:', APP_LINK, '');
+      lines.push('At the top of your Profile you will see a box asking for your full name (as on your birth certificate). Type it, tap Save my name, and your numbers will appear.');
+    }
+    if (u.email_verified === false) {
+      lines.push('', 'Your email is not verified yet. When you try to sign in, Numora will send you a 6 digit code. Enter it, and check your spam folder if you do not see it. You can also tap "Get a new code" on the sign in page.');
+    }
+    lines.push('', 'If anything does not work, reply and tell me what phone and browser you are using, and I will help you.', '', 'Thank you.');
+    return { subject: noProfile ? 'Numora: please add your birthdate and real name' : 'Numora: please add your real name', body: lines.join('\n') };
+  }
+
+  // one message that is true for everyone on the incomplete list
+  function bulkMessage() {
+    return {
+      subject: 'Numora: please finish adding your details',
+      body: ['Hello,', '',
+        'Thank you for joining Numora. Your numbers are worked out from your birthdate and your real full name, and we are missing one or both of them on your account.', '',
+        'To finish, open this link and sign in:', APP_LINK, '',
+        'Numora will show you a short form for whatever is missing: your real full name (as on your birth certificate) and your birthdate. Fill it in and your numbers will appear.', '',
+        'If it asks for a 6 digit code, enter the code from your email (check your spam folder too). You can also tap "Get a new code" on the sign in page.', '',
+        'If anything does not work, reply and tell me what phone and browser you are using, and I will help you.', '',
+        'Thank you.'].join('\n'),
+    };
+  }
+
+  async function copyText(text, button, doneLabel) {
+    const old = button.textContent;
+    try { await navigator.clipboard.writeText(text); button.textContent = doneLabel; }
+    catch (err) { button.textContent = 'Could not copy'; }
+    setTimeout(() => { button.textContent = old; }, 1800);
+  }
+
+  // the buttons at the top of the "Incomplete profiles" list
+  function bulkButtons(users) {
+    const emails = users.map(u => u.email).filter(Boolean);
+    const m = bulkMessage();
+    let href = 'mailto:?bcc=' + emails.map(encodeURIComponent).join(',') + '&subject=' + encodeURIComponent(m.subject) + '&body=' + encodeURIComponent(m.body);
+    const tooLong = href.length > 1900;
+    return '<div class="callout">Send the same message to all ' + emails.length + ' people at once. Their emails go in the hidden "Bcc" box, so nobody sees anyone else.' +
+      (tooLong ? ' That is too many for one email, so use Copy all emails and paste them into your mail app.' : '') + '</div>' +
+      '<div class="btn-row" style="margin-top:0; margin-bottom:12px;">' +
+      (tooLong ? '' : '<a class="action" href="' + escapeHtml(href) + '">Email all (' + emails.length + ')</a>') +
+      '<button class="action secondary" id="copy-all-emails">Copy all emails</button>' +
+      '<button class="action secondary" id="copy-bulk-message">Copy message</button></div>';
+  }
+
   function closeList() { currentFilter = null; document.getElementById('list-overlay').classList.add('hidden'); }
 
   async function openUser(id) {
@@ -303,10 +383,12 @@
     }
     const { user: u } = await res.json();
     const row = (k, v) => '<div class="kv"><span>' + k + '</span><span>' + escapeHtml(v) + '</span></div>';
-    const subject = encodeURIComponent('Numora: finishing your sign-up');
-    const mailBody = encodeURIComponent('Hello,\n\nI saw that you created a Numora account but may not have been able to get in. I am sorry about that. Could you tell me what phone and browser you are using, and what you saw after signing in? I will help you get set up.\n\nThank you.');
+    const msg = messageFor(u);
+    const subject = encodeURIComponent(msg.subject);
+    const mailBody = encodeURIComponent(msg.body);
     body.innerHTML =
-      (u.has_profile ? '' : '<div class="callout">This person created an account but never finished setup. After signing in they most likely saw an empty or loading screen. You can email them to help.</div>') +
+      (!u.has_profile ? '<div class="callout">This person created an account but never finished setup. They most likely saw an empty or loading screen. The email below tells them exactly what to add, with a link.</div>'
+        : (!hasName(u) ? '<div class="callout">This person has a profile but no real name, so their Expression, Soul Urge and Personality numbers cannot be worked out. The email below asks for it.</div>' : '')) +
       row('Email', u.email) +
       row('Email verified', u.email_verified ? 'Yes' : 'No') +
       row('Profile', u.has_profile ? 'Complete' : 'Not created') +
@@ -319,13 +401,37 @@
       row('Numerology system', u.numerology_system || '-') +
       row('Monthly notifications', u.push_opt_in ? 'On' : 'Off') +
       '<div class="btn-row"><a class="action" href="mailto:' + escapeHtml(u.email) + '?subject=' + subject + '&body=' + mailBody + '">Email them</a>' +
-      '<button class="action secondary" id="copy-email">Copy email</button></div>';
+      '<button class="action secondary" id="copy-msg">Copy message</button></div>' +
+      '<div class="btn-row"><button class="action secondary" id="copy-email">Copy email</button></div>';
+    document.getElementById('copy-msg').addEventListener('click', (e) => copyText(msg.body, e.target, 'Copied'));
     document.getElementById('copy-email').addEventListener('click', async (e) => {
       try { await navigator.clipboard.writeText(u.email); e.target.textContent = 'Copied'; }
       catch (err) { e.target.textContent = u.email; }
     });
   }
   function closeUser() { document.getElementById('user-overlay').classList.add('hidden'); }
+
+  let pushRecipients = null;
+  async function sendBroadcast() {
+    const msgEl = document.getElementById('broadcast-msg');
+    const out = document.getElementById('broadcast-result');
+    const btn = document.getElementById('broadcast-btn');
+    const message = msgEl.value.trim();
+    if (!message) { out.textContent = 'Type a message first.'; return; }
+    const who = pushRecipients != null ? 'up to ' + pushRecipients + ' people' : 'everyone';
+    if (!confirm('Send this notification to ' + who + ' now? It cannot be undone.\n\n' + message)) return;
+    btn.disabled = true; out.textContent = 'Sending...';
+    try {
+      const res = await fetch('/api/broadcast', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Password': adminPassword }, body: JSON.stringify({ message }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) out.textContent = 'Not sent: ' + (data.error || 'error ' + res.status);
+      else if (data.sent) out.textContent = 'Sent to ' + data.targeted + ' people. Phones that allowed notifications will show it.';
+      else out.textContent = 'Not delivered. ' + (data.reason || (data.problems && data.problems.length ? 'OneSignal said: ' + data.problems.join('; ') : 'No phone is ready to receive it yet.'));
+    } catch (err) {
+      out.textContent = 'Network error: ' + err.message;
+    }
+    btn.disabled = false;
+  }
 
   function refreshAll() {
     loadStats();
