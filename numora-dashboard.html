@@ -414,13 +414,26 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     <div id="profile-loading" class="subtext">Loading your numbers...</div>
     <div id="profile-retry" style="display:none;"><button class="action" onclick="loadProfile()">Try again</button></div>
     <div id="finish-setup" class="card" style="display:none;">
-      <div style="font-family:var(--display); font-size:22px; font-weight:700; margin-bottom:4px;">Finish setting up</div>
-      <div id="finish-setup-note" class="subtext" style="margin-bottom:12px;">Your account is ready. We just need a few details to work out your numbers.</div>
+      <div style="font-family:var(--display); font-size:22px; font-weight:700; margin-bottom:4px;">Add your birthdate and real name</div>
+      <div id="finish-setup-note" class="subtext" style="margin-bottom:12px;">Your numbers are worked out from your birthdate and your real full name, so we need both. Your account is ready.</div>
       <input type="text" id="fs-username" placeholder="Username" maxlength="30" autocomplete="username">
-      <input type="text" id="fs-fullname" placeholder="Full name (for your numbers)" maxlength="80" autocomplete="name">
-      <input type="date" id="fs-birthdate">
+      <input type="text" id="fs-fullname" placeholder="Your real full name, as on your birth certificate" maxlength="80" autocomplete="name">
+      <input type="date" id="fs-birthdate" min="1900-01-01">
       <button class="action" onclick="saveProfileSetup()">Save and continue</button>
       <div class="subtext" id="fs-error" style="color:#C44; margin:6px 0 0;"></div>
+    </div>
+    <div id="add-name-card" class="card" style="display:none;">
+      <div style="font-family:var(--display); font-size:22px; font-weight:700; margin-bottom:4px;">Add your real name</div>
+      <div class="subtext" style="margin-bottom:12px;">Your Expression, Soul Urge and Personality numbers come from your full name, as it appears on your birth certificate.</div>
+      <input type="text" id="an-fullname" placeholder="Your real full name" maxlength="80" autocomplete="name">
+      <button class="action" onclick="saveFullName()">Save my name</button>
+      <div class="subtext" id="an-error" style="color:#C44; margin:6px 0 0;"></div>
+    </div>
+    <div id="push-card" class="card" style="display:none;">
+      <div style="font-family:var(--display); font-size:22px; font-weight:700; margin-bottom:4px;">Get updates on your phone</div>
+      <div class="subtext" style="margin-bottom:12px;">Allow notifications to hear about new updates and when your monthly calendar is ready.</div>
+      <button class="action" onclick="allowNotifications()">Allow notifications</button>
+      <button class="link-btn" style="margin:0;" onclick="dismissPushCard()">Not now</button>
     </div>
     <div id="profile-cards" style="display:none;">
       <div class="card row tappable" onclick="openNumberModal('lifePath')"><span class="num-label">Life Path</span><span class="num-value" id="pv-lifepath">-</span></div>
@@ -509,12 +522,13 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
       </select>
     </div>
     <div class="card row">
-      <span class="num-label">Monthly notifications</span>
+      <span class="num-label">Notifications</span>
       <select id="push-select" onchange="updatePush(this.value)">
         <option value="off">Off</option>
         <option value="on">On</option>
       </select>
     </div>
+    <div class="subtext" id="push-status" style="margin:-6px 4px 14px;"></div>
     <button class="action" style="margin-top:4px;" onclick="logout()">Log Out</button>
   </div>
 
@@ -1079,6 +1093,12 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
 <script type="module">
   import { auth } from '/src/auth-client.js';
 
+  // the email inside the sign-in token, used to make sure saved sign-up details
+  // are only offered back to the account they were typed for
+  function tokenEmail(token) {
+    try { return (decodeJwtPayload(token).email || '').toLowerCase(); } catch (e) { return ''; }
+  }
+
   function showSignInProblem() {
     document.getElementById('signin-banner').style.display = 'block';
     document.getElementById('profile-loading').textContent = 'Sign in needed to see your numbers.';
@@ -1103,6 +1123,7 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
       window.location.href = '/auth.html';
       return null;
     }
+    window.myEmail = tokenEmail(token);
     try {
       return await fetch(url, {
         ...options,
@@ -1121,15 +1142,20 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
   window.myLifePathCalculation = null; // exposed on window — this module's own scope isn't visible to the plain, non-module script block that reads it in openNumberModal()
 
   function showFinishSetup() {
+    window.needsSetup = true;
     document.getElementById('profile-loading').style.display = 'none';
     document.getElementById('profile-retry').style.display = 'none';
     document.getElementById('finish-setup').style.display = 'block';
+    const fsDate = document.getElementById('fs-birthdate');
+    fsDate.min = '1900-01-01';
+    fsDate.max = new Date().toISOString().slice(0, 10);
     document.getElementById('cal-loading').textContent = 'Finish setting up on the Profile tab first.';
     document.getElementById('more-loading').textContent = 'Finish setting up on the Profile tab first.';
+    refreshPushUi();
     try {
-      // details typed at sign-up are kept on this phone, so offer them back
+      // offer back the details typed at sign-up, but only for this account's email
       const pending = JSON.parse(localStorage.getItem('numora_pending_profile') || '{}');
-      if (pending.username) {
+      if (pending.username && pending.email && pending.email === window.myEmail) {
         document.getElementById('fs-username').value = pending.username || '';
         document.getElementById('fs-fullname').value = pending.fullname || '';
         document.getElementById('fs-birthdate').value = pending.birthdate || '';
@@ -1138,14 +1164,31 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     } catch (e) { /* nothing kept, the form simply starts empty */ }
   }
 
+  async function serverMessage(res, fallback) {
+    try {
+      const body = await res.json();
+      if (body && body.error) return body.error;
+    } catch (e) { /* keep the fallback */ }
+    return fallback;
+  }
+
   window.saveProfileSetup = async function () {
     const errEl = document.getElementById('fs-error');
     errEl.textContent = '';
     const username = document.getElementById('fs-username').value.trim();
     const fullName = document.getElementById('fs-fullname').value.trim();
     const birthdate = document.getElementById('fs-birthdate').value;
-    if (!username || !birthdate) {
-      errEl.textContent = 'Username and birthdate are required.';
+    if (!username || !fullName || !birthdate) {
+      errEl.textContent = 'Username, your real full name and your birthdate are all required.';
+      return;
+    }
+    if (fullName.length < 2 || !/\p{L}/u.test(fullName)) {
+      errEl.textContent = 'Please enter your real full name, as on your birth certificate.';
+      return;
+    }
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (birthdate < '1900-01-01' || birthdate > todayStr) {
+      errEl.textContent = 'Please enter your real birthdate.';
       return;
     }
     const res = await authedFetch('/api/create-profile', {
@@ -1155,7 +1198,7 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     });
     if (!res) return;
     if (!res.ok) {
-      errEl.textContent = 'Could not save. The username may already be taken, so try a different one.';
+      errEl.textContent = await serverMessage(res, 'Could not save right now. Check your connection and try again.');
       return;
     }
     localStorage.removeItem('numora_pending_profile');
@@ -1166,7 +1209,39 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     loadProfilePicture();
   };
 
+  window.saveFullName = async function () {
+    const errEl = document.getElementById('an-error');
+    errEl.textContent = '';
+    const fullName = document.getElementById('an-fullname').value.trim();
+    if (fullName.length < 2 || !/\p{L}/u.test(fullName)) {
+      errEl.textContent = 'Please enter your real full name, as on your birth certificate.';
+      return;
+    }
+    const res = await authedFetch('/api/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fullName }),
+    });
+    if (!res) return;
+    if (!res.ok) {
+      errEl.textContent = await serverMessage(res, 'Could not save right now. Check your connection and try again.');
+      return;
+    }
+    loadProfile();
+  };
+
   async function loadProfile() {
+    try {
+      await loadProfileInner();
+    } catch (err) {
+      console.error('loadProfile failed:', err);
+      document.getElementById('profile-loading').style.display = 'block';
+      document.getElementById('profile-loading').textContent = 'Something went wrong loading your numbers. Please try again.';
+      document.getElementById('profile-retry').style.display = 'block';
+    }
+  }
+
+  async function loadProfileInner() {
     document.getElementById('profile-retry').style.display = 'none';
     const res = await authedFetch('/api/profile');
     if (!res) return;
@@ -1180,7 +1255,15 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
       document.getElementById('profile-retry').style.display = 'block';
       return;
     }
-    const { numbers, birthdate, numerologySystem, pushOptIn } = await res.json();
+    let payload = null;
+    try { payload = await res.json(); } catch (e) { payload = null; }
+    if (!payload || !payload.numbers || !payload.birthdate) {
+      // a saved record with missing details: let them fill it in again
+      showFinishSetup();
+      return;
+    }
+    const { numbers, birthdate, numerologySystem, pushOptIn, fullName } = payload;
+    window.needsSetup = false;
     myBirthdate = birthdate;
     window.myLifePathCalculation = numbers.lifePathCalculation || null;
     window.myExpressionCalculation = numbers.expressionCalculation || null;
@@ -1190,7 +1273,11 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     window.myNumbers = numbers;
     renderMoreScreen(numbers);
     document.getElementById('system-select').value = numerologySystem || 'pythagorean';
-    document.getElementById('push-select').value = pushOptIn ? 'on' : 'off';
+    // notifications are ON unless the person turned them off
+    window.myPushOptIn = pushOptIn !== false;
+    document.getElementById('push-select').value = window.myPushOptIn ? 'on' : 'off';
+    document.getElementById('add-name-card').style.display = fullName ? 'none' : 'block';
+    refreshPushUi();
     document.getElementById('pv-lifepath').textContent = numbers.lifePath;
     document.getElementById('pv-expression').textContent = numbers.expression ?? '-';
     document.getElementById('pv-soulurge').textContent = numbers.soulUrge ?? '-';
@@ -1337,6 +1424,12 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
   window.runLookup = async function () {
     const val = document.getElementById('lookup-input').value.trim();
     if (!val) return;
+    if (window.needsSetup) {
+      const guardEl = document.getElementById('lookup-result');
+      guardEl.style.display = 'block';
+      guardEl.innerHTML = '<div class="subtext">Finish setting up on the Profile tab first, so your numbers can be saved.</div>';
+      return;
+    }
 
     const res = await authedFetch('/api/lookup', {
       method: 'POST',
@@ -1454,37 +1547,97 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     return JSON.parse(atob(base64));
   }
 
+  const delay = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+  window.pushReady = Promise.resolve(false);
+
   async function setupPush() {
-    if (typeof OneSignal === 'undefined') return;
+    if (typeof OneSignal === 'undefined') return false;
     try {
       await OneSignal.init({
         appId: import.meta.env.VITE_ONESIGNAL_APP_ID,
-        serviceWorkerPath: '/sw.js', // combined worker, also registered independently for PWA installability — see public/sw.js
+        serviceWorkerPath: '/sw.js', // combined worker, also registered independently for PWA installability, see public/sw.js
       });
       const { data } = await auth.token();
       if (data?.token) {
         const payload = decodeJwtPayload(data.token);
         await OneSignal.login(payload.sub);
       }
+      return true;
     } catch (err) {
       console.error('OneSignal setup error:', err);
+      return false;
     }
+  }
+
+  // Asks the browser for permission. It never blocks saving: the choice is
+  // always saved first, then this runs.
+  async function askBrowserPermission() {
+    if (!('Notification' in window)) return 'unsupported';
+    try {
+      const ready = await Promise.race([window.pushReady, delay(8000, false)]);
+      if (ready && typeof OneSignal !== 'undefined') {
+        await Promise.race([OneSignal.Notifications.requestPermission(), delay(60000)]);
+      } else {
+        await Notification.requestPermission();
+      }
+    } catch (err) {
+      console.error('Push permission error:', err);
+    }
+    return Notification.permission;
+  }
+
+  // Shows the real state of notifications on this phone, in words.
+  function refreshPushUi() {
+    const on = window.myPushOptIn !== false;
+    const supported = 'Notification' in window;
+    const perm = supported ? Notification.permission : 'unsupported';
+    let text;
+    if (!on) text = 'Off. You will not receive updates.';
+    else if (!supported) text = 'On, but this browser cannot show notifications. On iPhone, add Numora to your Home Screen first.';
+    else if (perm === 'granted') text = 'On. This phone will receive updates.';
+    else if (perm === 'denied') text = 'On, but your browser is blocking notifications. Allow them for this site in your browser settings.';
+    else text = 'On. Tap Allow notifications on the Profile tab so this phone can receive updates.';
+    document.getElementById('push-status').textContent = text;
+    const dismissed = sessionStorage.getItem('numora_push_card_dismissed') === '1';
+    document.getElementById('push-card').style.display =
+      (on && supported && perm === 'default' && !dismissed && !window.needsSetup) ? 'block' : 'none';
   }
 
   window.updatePush = async function (value) {
     const wantsOn = value === 'on';
-    if (wantsOn && typeof OneSignal !== 'undefined') {
-      try {
-        await OneSignal.Notifications.requestPermission();
-      } catch (err) {
-        console.error('Push permission error:', err);
-      }
-    }
-    await authedFetch('/api/profile', {
+    const select = document.getElementById('push-select');
+    document.getElementById('push-status').textContent = 'Saving...';
+    // Save the choice FIRST. It used to wait for the browser's permission
+    // question before saving, so if that question never finished the choice
+    // was never saved and the switch went back to Off on the next visit.
+    const res = await authedFetch('/api/profile', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pushOptIn: wantsOn }),
     });
+    if (!res || !res.ok) {
+      select.value = wantsOn ? 'off' : 'on'; // never show a switch that did not save
+      document.getElementById('push-status').textContent = res && res.status === 404
+        ? 'Finish setting up your profile first, then try again.'
+        : 'Could not save that. Check your connection and try again.';
+      return;
+    }
+    window.myPushOptIn = wantsOn;
+    refreshPushUi();
+    if (wantsOn) {
+      await askBrowserPermission();
+      refreshPushUi();
+    }
+  };
+
+  window.allowNotifications = async function () {
+    await askBrowserPermission();
+    refreshPushUi();
+  };
+
+  window.dismissPushCard = function () {
+    sessionStorage.setItem('numora_push_card_dismissed', '1');
+    refreshPushUi();
   };
 
   window.loadHistory = async function () {
@@ -1521,7 +1674,7 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
 
   loadProfile();
   loadProfilePicture();
-  setupPush();
+  window.pushReady = setupPush();
 </script>
 
 </body>
