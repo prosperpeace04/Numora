@@ -282,7 +282,9 @@
       body.innerHTML = '<div class="subtext">' + (filter === 'incomplete' ? 'Nobody is stuck right now.' : 'Nobody here yet.') + '</div>';
       return;
     }
-    const header = filter === 'incomplete' ? bulkButtons(users) : '';
+    const header = filter === 'incomplete'
+      ? bulkButtons(users, bulkMessage(), 'Send the same message to everyone on this list')
+      : (filter === 'all' ? bulkButtons(users, updateMessage(), 'Email everyone a short reminder to check their number today') : '');
     body.innerHTML = header + users.map(u => {
       const noName = u.has_profile && !hasName(u);
       const badges = [];
@@ -300,7 +302,7 @@
   }
   document.getElementById('list-body').addEventListener('click', (e) => {
     if (e.target.id === 'copy-all-emails') { copyText(listedUsers.map(u => u.email).join(', '), e.target, 'Copied'); return; }
-    if (e.target.id === 'copy-bulk-message') { copyText(bulkMessage().body, e.target, 'Copied'); return; }
+    if (e.target.id === 'copy-bulk-message') { copyText(currentBulk.body, e.target, 'Copied'); return; }
     const row = e.target.closest('.user-row');
     if (row) openUser(row.dataset.id);
   });
@@ -308,7 +310,23 @@
   const APP_LINK = location.origin + '/';
   const hasName = (u) => !!(u.full_name && String(u.full_name).trim());
 
+  // People whose account is ready get a short, friendly reminder, nothing to fix
+  function firstName(u) {
+    const first = (u.full_name || '').trim().split(/\s+/)[0];
+    return first || u.username || '';
+  }
+  function dailyMessage(u) {
+    const name = u ? firstName(u) : '';
+    return {
+      subject: name ? 'Check your number today, ' + name : 'Check your number today',
+      body: [name ? 'Hello ' + name + ',' : 'Hello,', '',
+        'Check your number today and see what your Numora calendar says for today:', APP_LINK, '',
+        'Thank you.'].join('\n'),
+    };
+  }
+
   function messageFor(u) {
+    if (u.has_profile && hasName(u)) return dailyMessage(u);
     const noProfile = !u.has_profile;
     const lines = [u.username ? 'Hello ' + u.username + ',' : 'Hello,', ''];
     if (noProfile) {
@@ -341,6 +359,9 @@
     };
   }
 
+  // the short reminder for everyone, for people who have not allowed notifications
+  function updateMessage() { return dailyMessage(null); }
+
   async function copyText(text, button, doneLabel) {
     const old = button.textContent;
     try { await navigator.clipboard.writeText(text); button.textContent = doneLabel; }
@@ -349,12 +370,13 @@
   }
 
   // the buttons at the top of the "Incomplete profiles" list
-  function bulkButtons(users) {
+  let currentBulk = null;
+  function bulkButtons(users, m, intro) {
     const emails = users.map(u => u.email).filter(Boolean);
-    const m = bulkMessage();
+    currentBulk = m;
     let href = 'mailto:?bcc=' + emails.map(encodeURIComponent).join(',') + '&subject=' + encodeURIComponent(m.subject) + '&body=' + encodeURIComponent(m.body);
     const tooLong = href.length > 1900;
-    return '<div class="callout">Send the same message to all ' + emails.length + ' people at once. Their emails go in the hidden "Bcc" box, so nobody sees anyone else.' +
+    return '<div class="callout">' + intro + ' (' + emails.length + ' people). Their emails go in the hidden "Bcc" box, so nobody sees anyone else.' +
       (tooLong ? ' That is too many for one email, so use Copy all emails and paste them into your mail app.' : '') + '</div>' +
       '<div class="btn-row" style="margin-top:0; margin-bottom:12px;">' +
       (tooLong ? '' : '<a class="action" href="' + escapeHtml(href) + '">Email all (' + emails.length + ')</a>') +

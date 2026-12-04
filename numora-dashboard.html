@@ -1088,7 +1088,7 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
 </script>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer onerror="window.osScriptFailed = true"></script>
 
 <script type="module">
   import { auth } from '/src/auth-client.js';
@@ -1550,21 +1550,38 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
   const delay = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
   window.pushReady = Promise.resolve(false);
 
-  async function setupPush() {
-    if (typeof OneSignal === 'undefined') return false;
-    try {
-      await OneSignal.init({
-        appId: import.meta.env.VITE_ONESIGNAL_APP_ID,
-        serviceWorkerPath: '/sw.js', // combined worker, also registered independently for PWA installability, see public/sw.js
+  // OneSignal's documented way to use its SDK: queue your calls and the SDK
+  // runs them as soon as it has loaded
+  // (https://documentation.onesignal.com/docs/en/web-sdk-reference).
+  // Calling a global "OneSignal" directly could silently skip setup, and then
+  // nobody ever subscribes.
+  window.OneSignalDeferred = window.OneSignalDeferred || [];
+  function withOneSignal(task) {
+    return new Promise((resolve, reject) => {
+      window.OneSignalDeferred.push(async (OneSignal) => {
+        try { resolve(await task(OneSignal)); } catch (err) { reject(err); }
       });
-      const { data } = await auth.token();
-      if (data?.token) {
-        const payload = decodeJwtPayload(data.token);
-        await OneSignal.login(payload.sub);
-      }
+    });
+  }
+
+  async function setupPush() {
+    try {
+      await withOneSignal(async (OneSignal) => {
+        await OneSignal.init({
+          appId: import.meta.env.VITE_ONESIGNAL_APP_ID,
+          serviceWorkerPath: '/sw.js', // combined worker, also registered independently for PWA installability, see public/sw.js
+        });
+        const { data } = await auth.token();
+        if (data?.token) {
+          // links this phone to the person's account id, which is what the admin broadcast targets
+          await OneSignal.login(decodeJwtPayload(data.token).sub);
+        }
+      });
+      window.pushConnected = true;
       return true;
     } catch (err) {
       console.error('OneSignal setup error:', err);
+      window.pushConnected = false;
       return false;
     }
   }
@@ -1574,9 +1591,10 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
   async function askBrowserPermission() {
     if (!('Notification' in window)) return 'unsupported';
     try {
-      const ready = await Promise.race([window.pushReady, delay(8000, false)]);
-      if (ready && typeof OneSignal !== 'undefined') {
-        await Promise.race([OneSignal.Notifications.requestPermission(), delay(60000)]);
+      // if OneSignal's script was blocked or failed to load, ask the phone directly right away
+      const ready = window.osScriptFailed ? false : await Promise.race([window.pushReady, delay(8000, false)]);
+      if (ready) {
+        await Promise.race([withOneSignal((OneSignal) => OneSignal.Notifications.requestPermission()), delay(60000)]);
       } else {
         await Notification.requestPermission();
       }
@@ -1594,7 +1612,9 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     let text;
     if (!on) text = 'Off. You will not receive updates.';
     else if (!supported) text = 'On, but this browser cannot show notifications. On iPhone, add Numora to your Home Screen first.';
-    else if (perm === 'granted') text = 'On. This phone will receive updates.';
+    else if (perm === 'granted') text = window.pushConnected === false
+      ? 'On, but this phone could not connect to the notification service. Please try again later.'
+      : 'On. This phone will receive updates.';
     else if (perm === 'denied') text = 'On, but your browser is blocking notifications. Allow them for this site in your browser settings.';
     else text = 'On. Tap Allow notifications on the Profile tab so this phone can receive updates.';
     document.getElementById('push-status').textContent = text;
@@ -1639,6 +1659,17 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     sessionStorage.setItem('numora_push_card_dismissed', '1');
     refreshPushUi();
   };
+
+  // Browsers only allow the permission question after a tap, so ask on the
+  // first tap anywhere (not on the card itself, and not after "Not now").
+  document.addEventListener('pointerdown', function askOnFirstTap(e) {
+    if (window.myPushOptIn !== true || window.needsSetup) return;
+    if (!('Notification' in window) || Notification.permission !== 'default') return;
+    if (sessionStorage.getItem('numora_push_card_dismissed') === '1') return;
+    if (e.target.closest && e.target.closest('#push-card')) return;
+    document.removeEventListener('pointerdown', askOnFirstTap);
+    askBrowserPermission().then(refreshPushUi);
+  }, { passive: true });
 
   window.loadHistory = async function () {
     const listEl = document.getElementById('history-list');
