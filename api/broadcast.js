@@ -18,12 +18,24 @@ export default async function handler(req, res) {
   }
 
   const message = typeof (req.body || {}).message === 'string' ? req.body.message.trim() : '';
+  const testEmail = typeof (req.body || {}).email === 'string' ? req.body.email.trim().toLowerCase() : '';
   if (message.length < 1 || message.length > 140) {
     return res.status(400).json({ error: 'The message must be between 1 and 140 characters.' });
   }
 
   let ids;
-  try {
+  if (testEmail) {
+    // A test to one person, so you can check delivery on your own phone first.
+    // It ignores that person's on/off setting because you asked for it.
+    try {
+      const rows = await sql`SELECT id FROM neon_auth."user" WHERE lower(email) = ${testEmail}`;
+      if (rows.length === 0) return res.status(404).json({ error: 'No account with that email.' });
+      ids = [rows[0].id];
+    } catch (error) {
+      console.error('broadcast test lookup failed:', error);
+      return res.status(500).json({ error: 'Could not look that email up.' });
+    }
+  } else try {
     // every account, except people who turned notifications off
     const rows = await sql`
       SELECT a.id FROM neon_auth."user" a
