@@ -121,7 +121,7 @@ window.submitAuth = async function () {
 
     // Verified against Neon's documented signUp.email() pattern:
     // https://neon.com/docs/reference/javascript-sdk
-    const { error } = await auth.signUp.email({ email, password, name: fullname });
+    const { data: signUpData, error } = await auth.signUp.email({ email, password, name: fullname });
 
     if (error) {
       const text = error.message || 'Sign up failed.';
@@ -136,6 +136,25 @@ window.submitAuth = async function () {
     localStorage.setItem('numora_pending_profile', JSON.stringify({
       username, fullname, birthdate, email: email.toLowerCase(),
     }));
+
+    // Also keep the details on OUR server, so they follow the account to any phone
+    // or browser. Nothing then depends on this page staying open until the code
+    // is entered, which is the moment details used to get lost.
+    try {
+      await fetch('/api/pending-profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email,
+          userId: signUpData && signUpData.user && signUpData.user.id,
+          username,
+          fullName: fullname,
+          birthdate,
+        }),
+      });
+    } catch (err) {
+      console.error('Could not save the sign-up details on the server:', err);
+    }
 
     showVerifyStep(email);
     startResendCooldown(30);
