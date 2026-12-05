@@ -32,6 +32,9 @@
   .color-row label { flex:1; font-size:13px; }
   .color-row input[type=color] { width:44px; height:36px; padding:2px; margin:0; }
   .hidden { display:none !important; }
+  button.action.secondary { background:var(--bg); color:var(--text); border:1px solid var(--border); }
+  .btn-row a.action { min-width:120px; }
+  #test-email { width:100%; box-sizing:border-box; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-family:inherit; font-size:15px; margin-bottom:8px; }
   #broadcast-msg { width:100%; box-sizing:border-box; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-family:inherit; font-size:15px; resize:vertical; }
   .head-row { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
   .head-row > div { flex:1; min-width:0; }
@@ -104,6 +107,9 @@
       <textarea id="broadcast-msg" maxlength="140" rows="3" oninput="document.getElementById('broadcast-count').textContent = this.value.length + ' / 140'">There is a new update on Numora. Come and check your numbers.</textarea>
       <div class="note" id="broadcast-count" style="margin:4px 0 10px;">61 / 140</div>
       <button class="action" id="broadcast-btn" onclick="sendBroadcast()">Send notification</button>
+      <div class="note" style="margin:14px 0 6px;">Want to check it works first? Type your own email and send a test to your phone only.</div>
+      <input type="email" id="test-email" placeholder="your own email">
+      <button class="action secondary" id="test-btn" onclick="sendBroadcast(document.getElementById('test-email').value.trim())">Send test to this email only</button>
       <div class="note" id="broadcast-result" style="margin:10px 0 0;"></div>
       <div class="note" style="margin:6px 0 0;">Tapping it opens Numora. Only phones that have allowed notifications will receive it.</div>
     </div>
@@ -308,6 +314,7 @@
   });
   // ---- messages to people who need to finish their profile ----
   const APP_LINK = location.origin + '/';
+  const SIGN_OFF = 'Warm regards,\nJuwon\nNumora';
   const hasName = (u) => !!(u.full_name && String(u.full_name).trim());
 
   // People whose account is ready get a short, friendly reminder, nothing to fix
@@ -320,8 +327,10 @@
     return {
       subject: name ? 'Check your number today, ' + name : 'Check your number today',
       body: [name ? 'Hello ' + name + ',' : 'Hello,', '',
-        'Check your number today and see what your Numora calendar says for today:', APP_LINK, '',
-        'Thank you.'].join('\n'),
+        'You created a Numora account, and your numbers are ready. Your number today and your calendar are waiting for you here:',
+        APP_LINK, '',
+        'Reply to this email if you need any help.', '',
+        SIGN_OFF].join('\n'),
     };
   }
 
@@ -341,7 +350,7 @@
     if (u.email_verified === false) {
       lines.push('', 'Your email is not verified yet. When you try to sign in, Numora will send you a 6 digit code. Enter it, and check your spam folder if you do not see it. You can also tap "Get a new code" on the sign in page.');
     }
-    lines.push('', 'If anything does not work, reply and tell me what phone and browser you are using, and I will help you.', '', 'Thank you.');
+    lines.push('', 'If anything does not work, reply and tell me what phone and browser you are using, and I will help you.', '', SIGN_OFF);
     return { subject: noProfile ? 'Numora: please add your birthdate and real name' : 'Numora: please add your real name', body: lines.join('\n') };
   }
 
@@ -355,7 +364,7 @@
         'Numora will show you a short form for whatever is missing: your real full name (as on your birth certificate) and your birthdate. Fill it in and your numbers will appear.', '',
         'If it asks for a 6 digit code, enter the code from your email (check your spam folder too). You can also tap "Get a new code" on the sign in page.', '',
         'If anything does not work, reply and tell me what phone and browser you are using, and I will help you.', '',
-        'Thank you.'].join('\n'),
+        SIGN_OFF].join('\n'),
     };
   }
 
@@ -371,15 +380,21 @@
 
   // the buttons at the top of the "Incomplete profiles" list
   let currentBulk = null;
+  const BATCH = 10;
   function bulkButtons(users, m, intro) {
     const emails = users.map(u => u.email).filter(Boolean);
     currentBulk = m;
-    let href = 'mailto:?bcc=' + emails.map(encodeURIComponent).join(',') + '&subject=' + encodeURIComponent(m.subject) + '&body=' + encodeURIComponent(m.body);
-    const tooLong = href.length > 1900;
+    const links = [];
+    for (let i = 0; i < emails.length; i += BATCH) {
+      const chunk = emails.slice(i, i + BATCH);
+      const href = 'mailto:?bcc=' + chunk.map(encodeURIComponent).join(',') + '&subject=' + encodeURIComponent(m.subject) + '&body=' + encodeURIComponent(m.body);
+      const label = emails.length <= BATCH ? 'Email all (' + emails.length + ')' : 'Email ' + (i + 1) + ' to ' + (i + chunk.length);
+      links.push('<a class="action" href="' + escapeHtml(href) + '">' + label + '</a>');
+    }
     return '<div class="callout">' + intro + ' (' + emails.length + ' people). Their emails go in the hidden "Bcc" box, so nobody sees anyone else.' +
-      (tooLong ? ' That is too many for one email, so use Copy all emails and paste them into your mail app.' : '') + '</div>' +
+      (emails.length > BATCH ? ' Gmail can block one email sent to many people at once as suspicious, so these go out in groups of ' + BATCH + '. Tap each group in turn.' : '') + '</div>' +
+      '<div class="btn-row" style="margin-top:0; margin-bottom:8px; flex-wrap:wrap;">' + links.join('') + '</div>' +
       '<div class="btn-row" style="margin-top:0; margin-bottom:12px;">' +
-      (tooLong ? '' : '<a class="action" href="' + escapeHtml(href) + '">Email all (' + emails.length + ')</a>') +
       '<button class="action secondary" id="copy-all-emails">Copy all emails</button>' +
       '<button class="action secondary" id="copy-bulk-message">Copy message</button></div>';
   }
@@ -434,25 +449,33 @@
   function closeUser() { document.getElementById('user-overlay').classList.add('hidden'); }
 
   let pushRecipients = null;
-  async function sendBroadcast() {
+  async function sendBroadcast(toEmail) {
     const msgEl = document.getElementById('broadcast-msg');
     const out = document.getElementById('broadcast-result');
-    const btn = document.getElementById('broadcast-btn');
+    const buttons = document.querySelectorAll('#broadcast-card button');
     const message = msgEl.value.trim();
+    const isTest = typeof toEmail === 'string';
     if (!message) { out.textContent = 'Type a message first.'; return; }
-    const who = pushRecipients != null ? 'up to ' + pushRecipients + ' people' : 'everyone';
-    if (!confirm('Send this notification to ' + who + ' now? It cannot be undone.\n\n' + message)) return;
-    btn.disabled = true; out.textContent = 'Sending...';
+    if (isTest && !toEmail) { out.textContent = 'Type the email address to test on first.'; return; }
+    if (!isTest) {
+      const who = pushRecipients != null ? 'up to ' + pushRecipients + ' people' : 'everyone';
+      if (!confirm('Send this notification to ' + who + ' now? It cannot be undone.\n\n' + message)) return;
+    }
+    buttons.forEach(b => { b.disabled = true; });
+    out.textContent = 'Sending...';
     try {
-      const res = await fetch('/api/broadcast', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Password': adminPassword }, body: JSON.stringify({ message }) });
+      const res = await fetch('/api/broadcast', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Password': adminPassword }, body: JSON.stringify(isTest ? { message, email: toEmail } : { message }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) out.textContent = 'Not sent: ' + (data.error || 'error ' + res.status);
-      else if (data.sent) out.textContent = 'Sent to ' + data.targeted + ' people. Phones that allowed notifications will show it.';
-      else out.textContent = 'Not delivered. ' + (data.reason || (data.problems && data.problems.length ? 'OneSignal said: ' + data.problems.join('; ') : 'No phone is ready to receive it yet.'));
+      else if (data.sent) out.textContent = isTest
+        ? 'Test sent to ' + toEmail + '. A pop-up should appear on that phone within a minute.'
+        : 'Sent to ' + data.targeted + ' people. Phones that allowed notifications will show it.';
+      else out.textContent = 'Not delivered. ' + (data.reason || (data.problems && data.problems.length ? 'OneSignal said: ' + data.problems.join('; ') : 'No phone is ready to receive it yet.')) +
+        (isTest ? ' That phone is not registered with OneSignal yet. Open Numora on it, tap Allow, then try again.' : '');
     } catch (err) {
       out.textContent = 'Network error: ' + err.message;
     }
-    btn.disabled = false;
+    buttons.forEach(b => { b.disabled = false; });
   }
 
   function refreshAll() {
