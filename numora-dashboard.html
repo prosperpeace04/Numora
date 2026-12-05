@@ -1141,7 +1141,7 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
   let myBirthdate = null;
   window.myLifePathCalculation = null; // exposed on window — this module's own scope isn't visible to the plain, non-module script block that reads it in openNumberModal()
 
-  function showFinishSetup() {
+  function showFinishSetup(serverPending) {
     window.needsSetup = true;
     document.getElementById('profile-loading').style.display = 'none';
     document.getElementById('profile-retry').style.display = 'none';
@@ -1152,6 +1152,14 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     document.getElementById('cal-loading').textContent = 'Finish setting up on the Profile tab first.';
     document.getElementById('more-loading').textContent = 'Finish setting up on the Profile tab first.';
     refreshPushUi();
+    if (serverPending && serverPending.username) {
+      // details kept on our server at sign-up (only ever sent to the account's owner)
+      document.getElementById('fs-username').value = serverPending.username || '';
+      document.getElementById('fs-fullname').value = serverPending.fullName || '';
+      document.getElementById('fs-birthdate').value = serverPending.birthdate || '';
+      document.getElementById('finish-setup-note').textContent = 'We kept the details you entered when signing up. Check them and tap Save.';
+      return;
+    }
     try {
       // offer back the details typed at sign-up, but only for this account's email
       const pending = JSON.parse(localStorage.getItem('numora_pending_profile') || '{}');
@@ -1246,8 +1254,11 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     const res = await authedFetch('/api/profile');
     if (!res) return;
     if (res.status === 404) {
-      // signed in, but no profile was ever saved: let them finish setting up
-      showFinishSetup();
+      // signed in, but no profile was saved: let them finish setting up. If they
+      // gave their details at sign-up, the server hands them back to pre-fill.
+      let hint;
+      try { hint = (await res.json()).pending; } catch (e) { hint = undefined; }
+      showFinishSetup(hint);
       return;
     }
     if (!res.ok) {
@@ -1582,6 +1593,7 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     } catch (err) {
       console.error('OneSignal setup error:', err);
       window.pushConnected = false;
+      window.pushError = String((err && err.message) || err).slice(0, 160);
       return false;
     }
   }
@@ -1613,7 +1625,7 @@ input[type="file"]::file-selector-button:active { transform: translateY(3px); bo
     if (!on) text = 'Off. You will not receive updates.';
     else if (!supported) text = 'On, but this browser cannot show notifications. On iPhone, add Numora to your Home Screen first.';
     else if (perm === 'granted') text = window.pushConnected === false
-      ? 'On, but this phone could not connect to the notification service. Please try again later.'
+      ? 'On, but this phone could not connect to the notification service. ' + (window.pushError ? '(' + window.pushError + ')' : 'Please try again later.')
       : 'On. This phone will receive updates.';
     else if (perm === 'denied') text = 'On, but your browser is blocking notifications. Allow them for this site in your browser settings.';
     else text = 'On. Tap Allow notifications on the Profile tab so this phone can receive updates.';
