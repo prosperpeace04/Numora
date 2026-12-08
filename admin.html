@@ -32,6 +32,10 @@
   .color-row label { flex:1; font-size:13px; }
   .color-row input[type=color] { width:44px; height:36px; padding:2px; margin:0; }
   .hidden { display:none !important; }
+  .btn-row a.action.secondary { background:var(--bg); color:var(--text); border:1px solid var(--border); }
+  .steps { margin:8px 0 0 18px; padding:0; font-size:14px; line-height:1.55; }
+  .steps li { margin-bottom:6px; }
+  #preview-frame { width:100%; height:62vh; border:1px solid var(--border); border-radius:10px; background:#fff; }
   button.action.secondary { background:var(--bg); color:var(--text); border:1px solid var(--border); }
   .btn-row a.action { min-width:120px; }
   #test-email { width:100%; box-sizing:border-box; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-family:inherit; font-size:15px; margin-bottom:8px; }
@@ -101,6 +105,11 @@
     </div>
     <div class="note" id="accounts-note"></div>
 
+    <div class="card" id="email-card">
+      <div style="font-weight:700; margin-bottom:6px;">Emails with your logo</div>
+      <div id="email-status" class="subtext" style="margin-bottom:0;">Checking...</div>
+    </div>
+
     <div class="card" id="broadcast-card">
       <div style="font-weight:700; margin-bottom:4px;">Send an update to everyone</div>
       <div class="subtext" id="broadcast-reach" style="margin-bottom:10px;"></div>
@@ -109,7 +118,8 @@
       <button class="action" id="broadcast-btn" onclick="sendBroadcast()">Send notification</button>
       <div class="note" style="margin:14px 0 6px;">Want to check it works first? Type your own email and send a test to your phone only.</div>
       <input type="email" id="test-email" placeholder="your own email">
-      <button class="action secondary" id="test-btn" onclick="sendBroadcast(document.getElementById('test-email').value.trim())">Send test to this email only</button>
+      <button class="action secondary" id="test-btn" onclick="sendBroadcast(document.getElementById('test-email').value.trim())">Send test notification to this email only</button>
+      <button class="action secondary" id="test-mail-btn" onclick="sendTestEmail(document.getElementById('test-email').value.trim())">Send test email (logo version) to this address</button>
       <div class="note" id="broadcast-result" style="margin:10px 0 0;"></div>
       <div class="note" style="margin:6px 0 0;">Tapping it opens Numora. Only phones that have allowed notifications will receive it.</div>
     </div>
@@ -144,6 +154,14 @@
     </div>
   </div>
 
+  <div class="overlay hidden" id="preview-overlay" style="z-index:40;" onclick="if(event.target===this) closePreview()">
+    <div class="sheet">
+      <div class="sheet-head"><div class="sheet-title">Email preview</div><button class="chip-btn" onclick="closePreview()">Close</button></div>
+      <div class="note" id="preview-subject" style="margin:0 0 8px;"></div>
+      <iframe id="preview-frame" sandbox="" title="Email preview"></iframe>
+    </div>
+  </div>
+
   <div class="overlay hidden" id="user-overlay" style="z-index:30;" onclick="if(event.target===this) closeUser()">
     <div class="sheet">
       <div class="sheet-head"><div class="sheet-title">Person</div><button class="chip-btn" onclick="closeUser()">Back</button></div>
@@ -174,6 +192,7 @@
     document.getElementById('dashboard').classList.remove('hidden');
     loadStats();
     loadConfig();
+    loadEmailStatus();
   }
 
   // skip the gate if already entered this session
@@ -182,6 +201,7 @@
     document.getElementById('dashboard').classList.remove('hidden');
     loadStats();
     loadConfig();
+    loadEmailStatus();
   }
 
   function renderBars(containerId, data) {
@@ -284,13 +304,14 @@
     }
     const { users } = await res.json();
     listedUsers = users;
+    setTimeout(updateSendLabel, 0);
     if (!users.length) {
       body.innerHTML = '<div class="subtext">' + (filter === 'incomplete' ? 'Nobody is stuck right now.' : 'Nobody here yet.') + '</div>';
       return;
     }
     const header = filter === 'incomplete'
-      ? bulkButtons(users, bulkMessage(), 'Send the same message to everyone on this list')
-      : (filter === 'all' ? bulkButtons(users, updateMessage(), 'Email everyone a short reminder to check their number today') : '');
+      ? emailPanel(users) + '<div class="note" style="margin:0 0 6px;">Or open it in your mail app instead (plain text):</div>' + bulkButtons(users, bulkMessage(), 'Send the same message to everyone on this list')
+      : (filter === 'all' ? emailPanel(users) + '<div class="note" style="margin:0 0 6px;">Or open it in your mail app instead (plain text):</div>' + bulkButtons(users, updateMessage(), 'Email everyone a short reminder to check their number today') : '');
     body.innerHTML = header + users.map(u => {
       const noName = u.has_profile && !hasName(u);
       const badges = [];
@@ -306,7 +327,10 @@
         '<div class="user-sub">' + escapeHtml(when) + '</div></div></button>';
     }).join('');
   }
+  document.getElementById('list-body').addEventListener('change', (e) => { if (e.target.id === 'skip-unverified') updateSendLabel(); });
   document.getElementById('list-body').addEventListener('click', (e) => {
+    if (e.target.id === 'bulk-send') { sendBulk(); return; }
+    if (e.target.id === 'bulk-preview') { const first = bulkRecipients()[0]; if (first) previewFor(first, document.getElementById('bulk-status')); return; }
     if (e.target.id === 'copy-all-emails') { copyText(listedUsers.map(u => u.email).join(', '), e.target, 'Copied'); return; }
     if (e.target.id === 'copy-bulk-message') { copyText(currentBulk.body, e.target, 'Copied'); return; }
     const row = e.target.closest('.user-row');
@@ -399,6 +423,128 @@
       '<button class="action secondary" id="copy-bulk-message">Copy message</button></div>';
   }
 
+  // ---------- emails with the logo, sent through your Gmail ----------
+  let emailStatus = null;
+  let sending = false;
+  const kindFor = (u) => (!u.has_profile ? 'no_profile' : (hasName(u) ? 'daily' : 'no_name'));
+  const toRecipient = (u) => ({ email: u.email, name: firstName(u), kind: kindFor(u), verified: u.email_verified !== false });
+
+  async function postEmail(payload) {
+    let res;
+    try {
+      res = await fetch('/api/send-email', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Password': adminPassword }, body: JSON.stringify(payload) });
+    } catch (err) {
+      return { ok: false, status: 0, data: { error: 'Network error: ' + err.message } };
+    }
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  async function loadEmailStatus() {
+    const el = document.getElementById('email-status');
+    const r = await postEmail({ action: 'status' });
+    if (!r.ok) { el.innerHTML = '<div class="error-text">' + escapeHtml(r.data.error || 'Could not check the email settings.') + '</div>'; return; }
+    emailStatus = r.data;
+    if (!r.data.configured) {
+      el.innerHTML = 'Not set up yet. To send the logo emails from your Gmail:' +
+        '<ol class="steps"><li>In your Google account, make sure 2-Step Verification is on.</li>' +
+        '<li>Open <strong>myaccount.google.com/apppasswords</strong>, create an app password called Numora, and copy the 16 character code. Google shows it only once.</li>' +
+        '<li>In Vercel, open your project, then Settings, then Environment Variables. Add <strong>GMAIL_USER</strong> (your full Gmail address) and <strong>GMAIL_APP_PASSWORD</strong> (the 16 character code). Then redeploy.</li></ol>' +
+        '<div class="note" style="margin:8px 0 0;">If you ever change your Google password, create a new app password.</div>';
+      return;
+    }
+    el.innerHTML = 'Ready. Emails go out from <strong>' + escapeHtml(r.data.from) + '</strong>. Sent in the last 24 hours: ' +
+      (r.data.sentToday == null ? 'unknown' : r.data.sentToday) + ' of ' + r.data.limit + '.';
+  }
+
+  function openPreview(mail) {
+    document.getElementById('preview-subject').textContent = 'Subject: ' + mail.subject;
+    document.getElementById('preview-frame').srcdoc = mail.html;
+    document.getElementById('preview-overlay').classList.remove('hidden');
+  }
+  function closePreview() { document.getElementById('preview-overlay').classList.add('hidden'); }
+  async function previewFor(rec, statusEl) {
+    const r = await postEmail({ action: 'preview', kind: rec.kind, name: rec.name, verified: rec.verified });
+    if (!r.ok) { statusEl.textContent = 'Could not make the preview: ' + (r.data.error || 'error ' + r.status); return; }
+    openPreview(r.data);
+  }
+
+  function bulkRecipients() {
+    const skip = document.getElementById('skip-unverified');
+    return listedUsers.filter(u => u.email && !(skip && skip.checked && u.email_verified === false)).map(toRecipient);
+  }
+  function updateSendLabel() {
+    const btn = document.getElementById('bulk-send');
+    if (btn) btn.textContent = 'Send ' + bulkRecipients().length + ' emails';
+  }
+
+  function emailPanel(users) {
+    const unverified = users.filter(u => u.email && u.email_verified === false).length;
+    return '<div class="callout">Send the Numora email, with your logo, a button and your signature, from your Gmail. Each person gets their own email with their name, and the wording that fits what they still need to do.</div>' +
+      (unverified ? '<label class="note" style="display:flex; gap:8px; align-items:flex-start; margin:0 0 10px;"><input type="checkbox" id="skip-unverified" checked style="width:auto; margin-top:2px;"> Skip the ' + unverified + ' who never verified their email. Their address may not exist.</label>' : '') +
+      '<div class="btn-row" style="margin-top:0;"><button class="action" id="bulk-send">Send emails</button><button class="action secondary" id="bulk-preview">Preview</button></div>' +
+      '<div class="note" id="bulk-status" style="margin:8px 0 14px;"></div>';
+  }
+
+  async function sendBulk() {
+    if (sending) return;
+    const status = document.getElementById('bulk-status');
+    const list = bulkRecipients();
+    if (!list.length) { status.textContent = 'There is nobody to email.'; return; }
+    if (!emailStatus || !emailStatus.configured) { status.textContent = 'Email is not set up yet. See the "Emails with your logo" box at the top.'; return; }
+    if (!confirm('Send ' + list.length + ' emails now from ' + emailStatus.from + '? Each person gets their own email. This cannot be undone.')) return;
+    sending = true;
+    document.querySelectorAll('#list-body button').forEach(b => { b.disabled = true; });
+    let sent = 0, stopped = '', remaining = 0;
+    const failed = [], unsure = [];
+    for (let i = 0; i < list.length; i += 3) {
+      const group = list.slice(i, i + 3);
+      status.textContent = 'Sending... ' + sent + ' of ' + list.length + ' done.';
+      const r = await postEmail({ action: 'send', recipients: group });
+      if (r.status === 0) {              // no answer: they may or may not have gone
+        group.forEach(g => unsure.push(g.email));
+        stopped = r.data.error; remaining = list.length - i - group.length; break;
+      }
+      if (!r.ok) { stopped = r.data.error || ('Error ' + r.status); remaining = list.length - i; break; }
+      for (const x of r.data.results) {
+        if (x.ok) sent++;
+        else if (x.unknown) unsure.push(x.email);
+        else failed.push(x.email + ' (' + x.error + ')');
+      }
+    }
+    sending = false;
+    document.querySelectorAll('#list-body button').forEach(b => { b.disabled = false; });
+    let msg = 'Done. Sent ' + sent + ' of ' + list.length + '.';
+    if (failed.length) msg += ' Not delivered: ' + failed.slice(0, 6).join('; ') + (failed.length > 6 ? ' and ' + (failed.length - 6) + ' more' : '') + '.';
+    if (unsure.length) msg += ' Not confirmed, so check your Gmail Sent folder before resending: ' + unsure.slice(0, 6).join(', ') + '.';
+    if (stopped) msg += ' Stopped: ' + stopped + (remaining ? ' ' + remaining + ' people were not emailed.' : '');
+    status.textContent = msg;
+    loadEmailStatus();
+  }
+
+  async function sendOne(u, statusEl) {
+    if (!emailStatus || !emailStatus.configured) { statusEl.textContent = 'Email is not set up yet. See the "Emails with your logo" box at the top.'; return; }
+    if (!confirm('Send this email to ' + u.email + ' now?')) return;
+    statusEl.textContent = 'Sending...';
+    const r = await postEmail({ action: 'send', recipients: [toRecipient(u)] });
+    if (!r.ok) { statusEl.textContent = r.status === 0 ? 'No answer, so it may or may not have gone. Check your Gmail Sent folder before resending.' : 'Not sent: ' + (r.data.error || 'error ' + r.status); return; }
+    const x = r.data.results[0];
+    statusEl.textContent = x.ok ? 'Sent to ' + u.email + '.' : (x.unknown ? 'Not confirmed. Check your Gmail Sent folder before resending.' : 'Not delivered: ' + x.error);
+    loadEmailStatus();
+  }
+
+  async function sendTestEmail(address) {
+    const out = document.getElementById('broadcast-result');
+    if (!address) { out.textContent = 'Type the email address to test on first.'; return; }
+    if (!emailStatus || !emailStatus.configured) { out.textContent = 'Email is not set up yet. See the "Emails with your logo" box above.'; return; }
+    out.textContent = 'Sending the test email...';
+    const r = await postEmail({ action: 'send', recipients: [{ email: address, name: '', kind: 'daily', verified: true }] });
+    if (!r.ok) { out.textContent = 'Not sent: ' + (r.data.error || 'error ' + r.status); return; }
+    const x = r.data.results[0];
+    out.textContent = x.ok ? 'Test email sent to ' + address + '. Check the inbox and the spam folder.' : (x.unknown ? 'Not confirmed. Check your Gmail Sent folder.' : 'Not delivered: ' + x.error);
+    loadEmailStatus();
+  }
+
   function closeList() { currentFilter = null; document.getElementById('list-overlay').classList.add('hidden'); }
 
   async function openUser(id) {
@@ -437,9 +583,14 @@
       row('Numbers checked', u.lookup_count) +
       row('Numerology system', u.numerology_system || '-') +
       row('Monthly notifications', u.push_opt_in ? 'On' : 'Off') +
-      '<div class="btn-row"><a class="action" href="mailto:' + escapeHtml(u.email) + '?subject=' + subject + '&body=' + mailBody + '">Email them</a>' +
+      '<div class="btn-row"><button class="action" id="send-one">Send email</button><button class="action secondary" id="preview-one">Preview</button></div>' +
+      '<div class="note" id="person-send-status" style="margin:8px 0 0;"></div>' +
+      '<div class="btn-row"><a class="action secondary" href="mailto:' + escapeHtml(u.email) + '?subject=' + subject + '&body=' + mailBody + '">Open in mail app</a>' +
       '<button class="action secondary" id="copy-msg">Copy message</button></div>' +
       '<div class="btn-row"><button class="action secondary" id="copy-email">Copy email</button></div>';
+    const personStatus = document.getElementById('person-send-status');
+    document.getElementById('send-one').addEventListener('click', () => sendOne(u, personStatus));
+    document.getElementById('preview-one').addEventListener('click', () => previewFor(toRecipient(u), personStatus));
     document.getElementById('copy-msg').addEventListener('click', (e) => copyText(msg.body, e.target, 'Copied'));
     document.getElementById('copy-email').addEventListener('click', async (e) => {
       try { await navigator.clipboard.writeText(u.email); e.target.textContent = 'Copied'; }
@@ -480,6 +631,7 @@
 
   function refreshAll() {
     loadStats();
+    loadEmailStatus();
     if (currentFilter) openList(currentFilter);
   }
   // keep the numbers fresh without tapping anything
